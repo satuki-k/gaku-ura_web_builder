@@ -1,0 +1,40 @@
+<!option top_page 1>
+<!option robots 1>
+<!option description これはサンプルページです。>
+<h1>hello</h1>
+<main>
+	<h2>ようこそ</h2>
+	<div class="tabs content_list">
+		<input type="radio" name="name" id="welcome" class="tab_in" checked>
+		<label for="welcome">はじめに</label>
+		<div class="tab">
+			<p>学裏にようこそ。</p>
+			<p>ver{VERSION}</p>
+			<h2>チェックリスト</h2>
+			<p>静的サイト専用バージョンなので、管理ツールはありません。ユーザー登録機能もありません。</p>
+			<p>css/jsが読み込まれていない場合は、gaku-ura/conf/gaku-ura.confの設定を確認しましょう。</p>
+		</div>
+		<input type="radio" name="name" id="tips" class="tab_in">
+		<label for="tips">小技</label>
+		<div class="tab">
+			<h2>php</h2>
+			<p>gaku-ura/conf ディレクトリには共通部分のソースコードがありますが、便利なライブラリでもあります。</p>
+			<p>index.phpのようにgaku-ura/main ディレクトリのphpを呼び出し、gaku-ura/main に本体のphpを作ってgaku-ura/conf内のライブラリを使うと簡単に共通html/cssテンプレートを使う準備が整います。</p>
+			<p><br></p>
+			<h2>css/javascript</h2>
+			<p>疑似命令で他のファイルをincludeしたりできます。</p>
+			<p><br></p>
+			<h2>html/md</h2>
+			<p>GakuUra::htmlf()を使って出力するhtmlには、疑似命令で読み込むcss/javascriptや、タイトル・説明・検索インデックスなどを指定出来ます。</p>
+			<p>また、html/mdファイル中の「{KEY}」が、'KEY'がキーの連想配列をGakuUra::htmlf()で指定すると、対応する値に置換される機能もあります。</p>
+			<p>これらの設定は、index.php(トップページ)で使うファイルには既に構成済みです。</p>
+			<p><br></p>
+			<p>詳細はgaku-ura配布ページからご確認を。</p>
+		</div>
+		<input type="radio" name="name" id="about" class="tab_in">
+		<label for="about">about</label>
+		<div class="tab">
+			<p><a href="about">about</a>ページが同封されています。</p>
+		</div>
+	</div>
+</main>
