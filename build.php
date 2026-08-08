@@ -1,5 +1,5 @@
 <?php
-#gaku-ura lib for static 1.1.0
+#gaku-ura lib for static 1.1.1
 require __DIR__ .'/gaku-ura/conf/conf.php';
 #特別にローカルで開けるように相対パス
 function relative_path(string $root, string $path):string{
