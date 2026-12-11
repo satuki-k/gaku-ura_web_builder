@@ -1,5 +1,5 @@
 <?php
-#gaku-ura lib for static 1.1.1
+#gaku-ura lib for static 1.2.0
 require __DIR__ .'/gaku-ura/conf/conf.php';
 #特別にローカルで開けるように相対パス
 function relative_path(string $root, string $path):string{
@@ -25,7 +25,6 @@ function main(int $argc, array $argv):int{
 	$from = $conf->d_root.'/'.($conf->config['public_dir']??'public');
 	$src_uri = '/'.($conf->config['src_dir']??'src');
 	$src = $dist.$src_uri;
-	if(!is_dir($from)) return -1;
 	mkdir($dist, 0777, true);
 	mkdir($src.'/css', 0777, true);
 	mkdir($src.'/js', 0777, true);
@@ -46,7 +45,7 @@ function main(int $argc, array $argv):int{
 			$css_url = $src_uri.'/css/'.substr(encode_a(pass($set['css'])),-64).'.css';
 			$js_url = $src_uri.'/js/'.substr(encode_a(pass($set['js'])),-64).'.js';
 			$replace['CSS_URL'] = $replace['U_ROOT'].lreplace($css_url,'/');
-			$replace['js_URL'] = $replace['U_ROOT'].lreplace($js_url,'/');
+			$replace['JS_URL'] = $replace['U_ROOT'].lreplace($js_url,'/');
 			if($set['css']) file_put_contents($dist.$css_url, $set['css'], LOCK_EX);
 			if($set['js']) file_put_contents($dist.$js_url, $set['js'], LOCK_EX);
 			$content = $set['html'];
@@ -54,7 +53,7 @@ function main(int $argc, array $argv):int{
 			file_put_contents($html, $content, LOCK_EX);
 		}
 	}
-	copy_path($from, $dist);
+	if(is_dir($from)) copy_path($from,$dist);
 	return 0;
 }
 exit(main($argc, $argv));

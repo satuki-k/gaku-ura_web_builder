@@ -1,8 +1,36 @@
 <?php
 #gaku-ura標準lib
-const GAKU_URA_VERSION = '9.8.7';
-#mbstringの代替関数を使うときは以下のコメントを外す
-//include __DIR__ .'/alt-mbstring.php';
+const GAKU_URA_VERSION = '9.9.3_php';
+const WEEK_LIST = [
+	'ja'=>['日','月','火','水','木','金','土'],
+	'en'=>['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
+];
+const MONTH_LIST = [
+	'ja'=>['睦月','如月','弥生','卯月','早月','水無月','文月','葉月','長月','神無月','霜月','師走'],
+	'en'=>['January','February','March','April','May','June','July','August','September','October','November','December']
+];
+$FASTCGID = 0;
+$EXITED = 0;
+#quitでプロセス終了しなくする設定 リクエストループの毎回呼び出す
+function SET_FASTCGI():void{
+	global $FASTCGID, $EXITED;
+	$FASTCGID = 1;
+	$EXITED = 0;
+}
+function FASTCGID():bool{
+	global $FASTCGID;
+	return $FASTCGID?true:false;
+}
+function EXITED():bool{
+	global $EXITED;
+	return $EXITED?true:false;
+}
+function quit(int $s=0):int{
+	global $EXITED;
+	$EXITED = 1;
+	if(!FASTCGID()) exit($s);
+	return $s;
+}
 function h(string $s):string{return htmlspecialchars($s,ENT_QUOTES,'UTF-8');}
 #UTF-8/LFにする
 function lf(string $s):string{return str_replace(["\r\n","\r"],"\n",$s);}
@@ -61,6 +89,23 @@ function subrpos(string $l, string $r, string $t):string{
 	return '';
 }
 function innerHTML(string $t,string $h):string{return subrpos('<'.$t.'>','</'.$t.'>',$h);}
+#配列探索(一元・二元配列, 行数, 探す主キー, 逆順か)
+function bisect_search(array &$rows, int $rows_n, int $search, bool $reversed=false):int{
+	$left = 0;
+	$right = $rows_n;
+	while ($left < $right){
+		$mid = $left + intdiv($right - $left, 2);
+		$m = (int)((is_array($rows[$mid]))?$rows[$mid][0]:$rows[$mid]);
+		if ($m === $search){
+			return $mid;
+		} elseif (($reversed&&$m>$search) || (!$reversed&&$m<$search)){
+			$left = $mid + 1;
+		} else {
+			$right = $mid;
+		}
+	}
+	return -1;
+}
 #任意の一つの行
 function get(string $file, int $l):string|false{
 	if (is_file($file)){
@@ -79,7 +124,7 @@ function get_rows(string $f, int $l):array|false{
 }
 #任意時間以上更新ないファイル削除
 function unlink_by_date(string $dir, int $ds):void{
-	if(is_dir($dir)) return;
+	if(!is_dir($dir)) return;
 	foreach (scandir($dir)as$i){
 		$f = $dir.'/'.$i;
 		if(is_file($f)&&time()-filemtime($f)>$ds) unlink($f);
@@ -87,6 +132,7 @@ function unlink_by_date(string $dir, int $ds):void{
 }
 #パス一覧再帰取得
 function path_list(string $dir):array{
+	$dir = rreplace($dir,'/');
 	if(!is_dir($dir)) return [$dir];
 	$l = [];
 	foreach (scandir($dir) as $d){
@@ -101,48 +147,122 @@ function path_list(string $dir):array{
 #ディレクトリ再帰コピー (from,to,[上書きしないパス]) 引数は絶対パスで正規化すること
 #ファイルでコピー先が無い場合: to全体をディレクトリとして作成
 function copy_path(string $dir, string $to, array $skip=[]):bool{
-	if(!file_exists($dir)||(is_dir($dir)&&is_file($to))) return true;
-	if (is_file($dir)){
-		if(in_array($to,$skip,true)) return true;
-		if(!file_exists($to)) mkdir($to,0777,true);
-		if(is_dir($to)) $to=rreplace($to,'/').'/'.basename($dir);
-		return copy($dir,$to);
+	$d = $dir;
+	$t = rreplace($to, '/');
+	if(!file_exists($d)||(is_dir($d)&&is_file($t))) return true;
+	if (is_file($d)){
+		if(in_array($t,$skip,true)) return true;
+		if (!file_exists($t)){
+			if(basename($d)===basename($t)) $t=dirname($t);
+			if(!file_exists($t)) mkdir($t,0777,true);
+		}
+		if(is_dir($t)) $t.='/'.basename($d);
+		return copy($d,$t);
 	}
-	if(!is_dir($to)) mkdir($to,0777,true);
-	foreach (scandir($dir) as $i){
+	if(!is_dir($t)) mkdir($t,0777,true);
+	foreach (scandir($d) as $i){
 		if ($i!=='.' && $i!=='..'){
-			$f = $dir.'/'.$i;
-			$t = $to.'/'.$i;
-			foreach($skip as $s)if($t===$s) continue 2;
+			$f = $d.'/'.$i;
+			$o = $t.'/'.$i;
+			if(in_array($o,$skip,true)) continue;
 			if(is_dir($f)){
-				if(!copy_path($f,$t,$skip)) return false;
-			} elseif (!copy($f,$t)){
+				if(!copy_path($f,$o,$skip)) return false;
+			} elseif (!copy($f,$o)){
 				return false;
 			}
 		}
 	}
 	return true;
 }
-#ファイル展開(zipは非対応)
+#ファイル展開
+define('EXTRACT_TYPE', '/(\.tar\.gz|\.tar|\.gz|\.tgz|\.zip)$/i');
 function file_extract(string $file, string $to):bool{
-	$f = strtolower($file);
+	$f = strtolower(basename($file));
+	$x = '';
+	if(strpos($f,'.')!==false) $x=substr($f,strrpos($f,'.')+1);
 	if(!file_exists($to)) mkdir($to,0777,true);
-	if (str_ends_with($f,'.tar.gz')){
-		try{
+	try{
+		if (str_ends_with($f,'.tar.gz') || $x==='tgz'){
 			$p = new PharData($file);
 			$p->decompress();
-			$p = new PharData(rreplace($file,'.gz'));
-			if (!$p->extractTo($to)){
-				return false;
+			$p = new PharData(rreplace(rreplace($file,'.tgz','.tar'),'.gz'));
+			if(!$p->extractTo($to)) return false;
+			unlink(rreplace(rreplace($file,'.tgz','.tar'),'.gz'));
+			return true;
+		} elseif ($x === 'tar'){
+			$p = new PharData($file);
+			return $p->extractTo($to);
+		} elseif ($x === 'gz'){
+			if(is_dir($to)) $to=rreplace($to,'/').'/'.rreplace($f,'.gz');
+			if(is_file($to)) unlink($to);
+			$p = fopen($to, 'a');
+			$r = gzopen($file, 'r');
+			while(($i=fgets($r))!==false) fwrite($p,$i);
+			gzclose($r);
+			return fclose($p);
+		} elseif ($x === 'zip'){
+			$z = new ZipArchive;
+			if ($z->open($file)){
+				$z->extractTo($to);
+				return $z->close();
 			}
-			unlink(rreplace($file,'.gz'));
-		}catch(Exception $e){
+		}
+	}catch(Exception$e){}
+	return false;
+}
+#ファイル圧縮
+function file_compress(string $file, string $type, ?string $to):bool{
+	$file = rreplace($file, '/');
+	$tp = lreplace($type, '.');
+	$t = '';
+	if ($to === null){
+		$t = tempnam(sys_get_temp_dir(),'_');
+		if(!$t) return false;
+	} else {
+		$t = $to.'/'.basename($file);
+		if (str_ends_with(strtolower($to), strtolower($tp))){
+			$d = dirname($to);
+			if(!file_exists($to)&&!file_exists($d)) mkdir($d,0777,true);
+			$t = rreplace($to, '.'.$tp);
+		} elseif (!file_exists($to)){
+			mkdir($to, 0777, true);
+		}
+	}
+	try{
+		if ($tp === 'tar.gz'){
+			$t .= '.tar';
+			$p = new PharData($t);
+			$p->buildFromDirectory($file);
+			$p->compress(Phar::GZ);
+			$t .= '.gz';
+		} elseif ($tp === 'zip'){
+			$t .= '.zip';
+			$z = new ZipArchive;
+			$r = $z->open($t, ZipArchive::CREATE|ZipArchive::OVERWRITE);
+			if (is_file($file)){
+				$z->addFile($file, basename($file));
+			} else {
+				foreach (path_list($file) as $p){
+					$d = lreplace(substr($p,strlen($file)),'/');
+					is_dir($p)?$z->addEmptyDir($d):$z->addFile($p, $d);
+				}
+			}
+			if(!$z->close()) return false;
+		} else {
 			return false;
 		}
-	} else {
-		return false;
-	}
-	return true;
+		if ($to === null){
+			header('content-type:'.mime_content_type($t));
+			header('Content-Disposition:attachment;filename="'.basename($file).'.'.$tp.'"');
+			header('Content-Length:'.filesize($t));
+			$f = fopen($t, 'rb');
+			fpassthru($f);
+			fclose($f);
+			unlink($t);
+		}
+		return true;
+	}catch(Exception $e){}
+	return false;
 }
 #ディレクトリ再帰削除
 function rmdir_all(string $dir):void{
@@ -177,9 +297,9 @@ function read_conf(string $file):array{
 	fclose($fp);
 	return $c;
 }
-#簡易的なパスキー認証以外は非推奨
+#ハッシュ化
 function pass(string $pw):string{return $pw===''?'':hash('sha256',$pw);}
-#複数行コメントアウト破壊削除
+#複数行コメントアウト除去
 function remove_comment_rows(string &$t, string $s='/*', string $g='*/'):string{
 	while(($p=subrpos($s,$g,$t))!=='') $t=str_replace($s.$p.$g,'',$t);
 	return $t;
@@ -194,7 +314,7 @@ function css_out(string $file):string{
 		$r = file_get_contents($file);
 	}
 	remove_comment_rows($r);
-	return preg_replace('/(\s*(,|:|;|{|})\s*)/', '$2', row($r));
+	return preg_replace('/(\s*)([,:;{}])(\s*)/', '$2', row($r));
 }
 #js軽量化
 function js_out(string $file, bool $minify=true):string{
@@ -215,19 +335,19 @@ function js_out(string $file, bool $minify=true):string{
 			remove_comment_rows($j);
 			$t = '';
 			foreach (explode("\n",$j) as $i){
-				for ($k=0,$q='',$n=strlen($i)-1;$k<$n;++$k){
+				for ($k=0,$q='',$p='',$n=strlen($i)-1;$k<$n;++$k,$p=$i[$k]){
 					if ($q){
-						if($q===$i[$k]) $q='';
+						if($q===$i[$k]&&$p!=='\\') $q='';
 					} elseif (in_array($i[$k],['"',"'"],true)){
 						$q = $i[$k];
-					} elseif (substr($i,$k,2)==='//' && !$q){
+					} elseif (substr($i,$k,2)==='//'){
 						$i = substr($i, 0, $k);
 						break;
 					}
 				}
 				$t .= trim($i);
 			}
-			$r .= preg_replace('/(\s*(,|=|{|}|\(|\)|[|]|\?|!|\&|-|\+|<|>|:|;|\*|\/)\s*)/', '$2', $t);
+			$r .= preg_replace('/(\s*)([,={}()\[\]\?!&<>:;*\/+-])(\s*)/', '$2', $t);
 		} else {
 			$r .= $j;
 		}
@@ -243,53 +363,87 @@ function list_isset(array $dict, array $keys):bool{
 }
 #html互換md 内部処理用。ユーザー入力で使用する場合は事前にエスケープしてください
 function to_html(string $text):string{
+	if($text==='') return '';
 	remove_comment_rows($text,'<!--','-->');
 	foreach(['|'=>124,'《'=>12298,'》'=>12299,'*'=>42,'#'=>35,'"'=>34,"'"=>39,'`'=>96,'~'=>126,'\\'=>92]as$k=>$v) $text=str_replace("\\$k","&#$v;",$text);
 	$rows = explode("\n", str_replace("\\\n",'',lf($text)));
+	if($rows[count($rows)-1]) $rows[]='';
 	$r = '';
-	$hid = [];
-	for ($ol=0,$ul=0,$len=count($rows),$j=0;$j < $len;++$j){
+	for ($ol=0,$ul=0,$tbl=0,$col=0,$len=count($rows),$j=0;$j < $len;++$j){
+		$chk = 0;
+		$pr = '';
 		$l = trim($rows[$j]);
+		if (str_starts_with($l,'|') && str_ends_with($l,'|')){
+			$l = substr($l,1,-1);
+			if(str_replace(['|',':','-'],'',$l)==='') continue;
+			if (!$tbl){
+				$col = 0;
+				$th = explode('|', $l);
+				$wd = strlen(implode('',$th));
+				$pr .= '<table><thead><tr>';
+				foreach ($th as $i){
+					++$col;
+					$pr .= '<th width="'.sprintf('%.2f',100*strlen($i)/$wd).'%">'.trim($i).'</th>';
+				}
+				$pr .= '</tr></thead><tbody>';
+			} else {
+				$pr .= '<tr>';
+				$td = explode('|', $l);
+				$cs = $col-count($td);
+				if($cs) $ls=array_pop($td);
+				foreach ($td as $i){
+					$pr .= '<td>'.trim($i).'</td>';
+				}
+				if($cs++) $pr.='<td colspan="'.$cs.'">'.trim($ls).'</td>';
+				$pr .= '</tr>';
+			}
+			++$tbl;
+			$chk = 1;
+		}
 		if (str_starts_with($l,'*') && substr_count($l,'*')%2){
-			if ($ol){
-				$r .= '</ol>';
-				$ol = 0;
-			}
-			if(!$ul) $r.='<ul>';
-			$r .= '<li>'.trim(substr($l,strpos($l,'*')+1)).'</li>';
+			if(!$ul) $pr.='<ul>';
+			$pr .= '<li>'.trim(substr($l,strpos($l,'*')+1)).'</li>';
 			++$ul;
-		} elseif (sscanf($l,'%d',$i)===1 && strpos($l,$i.'. ')===0 && $i>=0){
-			if ($ul){
-				$r .= '</ul>';
-				$ul = 0;
-			}
+			$chk = 2;
+		}
+		if (sscanf($l,'%d',$i)===1 && strpos($l,$i.'. ')===0 && $i>0){
 			if ($i < $ol){
-				$r .= '</ol>';
+				$pr .= '</ol>';
 				$ol = 0;
 			}
-			if(!$ol) $r.='<ol>';
-			$r .= '<li>'.trim(substr($l,strpos($l,$i.'.')+strlen($i.'.'))).'</li>';
+			if(!$ol) $pr.='<ol>';
+			$pr .= '<li>'.trim(substr($l,strpos($l,$i.'.')+strlen($i.'.'))).'</li>';
 			++$ol;
-		} elseif ($ul){
+			$chk = 3;
+		}
+		if ($chk!==1 && $tbl && !str_starts_with($l,'<t')){
+			$r .= '</tbody></table>';
+			$tbl = 0;
+		}
+		if ($chk!==2 && $ul){
 			$r .= '</ul>';
 			$ul = 0;
-		} elseif ($ol){
+		}
+		if ($chk!==3 && $ol){
 			$r .= '</ol>';
 			$ol = 0;
-		} elseif (str_starts_with($l,'#')){
-			for ($i=6;$i > 0;--$i){
-				$p = str_repeat('#', $i);
-				if (substr($l,0,$i) === $p){
-					$h = trim(substr($l, $i));
-					$d = subrpos('<!id ','>', $h);
-					if($d!=='') $d=' id="'.$d.'"';
-					$r .= '<h'.$i.$d.'>'.$h.'</h'.$i.'>';
-					break;
-				}
-			}
-		} elseif (str_starts_with($l,'<')){
+		}
+		if ($chk){
+			$r .= $pr;
+			continue;
+		}
+		if (str_starts_with($l,'#')){
 			$i = 0;
-			foreach (['a','b','del','i','img','q','s','span','u'] as $t){
+			for(;substr($l,$i,1)==='#';++$i);
+			$h = trim(substr($l,$i));
+			$d = subrpos('<!id ','>', $h);
+			if($d!=='') $d=' id="'.$d.'"';
+			$r .= '<h'.$i.$d.'>'.$h.'</h'.$i.'>';
+			continue;
+		}
+		if (str_starts_with($l,'<')){
+			$i = 0;
+			foreach (['a','b','del','i','q','s','u'] as $t){
 				if (substr($l,1,strlen($t)) === $t){
 					$i = 1;
 					break;
@@ -304,34 +458,39 @@ function to_html(string $text):string{
 	}
 	foreach (['~~'=>'del','**'=>'b','```'=>'blockquote','`'=>'code','*'=>'i'] as $w=>$t){
 		$l = strlen($w);
-		while (($b=strpos($r,$w))!==false && ($a=strpos($r,$w,$b+$l))!==false){
+		$i = 0;
+		while (($b=strpos($r,$w,$i))!==false && ($a=strpos($r,$w,$b+$l))!==false){
 			$s = substr($r, 0, $b);
 			$c = substr($r, $b+$l, $a-$b-$l);
 			$g = substr($r, $a+$l);
-			$r = $s.'<'.$t.'>'.$c.'</'.$t.'>'.$g;
+			$m = '<'.$t.'>'.$c.'</'.$t.'>';
+			$r = $s.$m.$g;
+			$i = $b+strlen($m);
 		}
 	}
-	for ($i=0;$i!==false&&($c=subrpos('|','》',substr($r,$i)))!=='';$i=strpos($r,'|',$i+1)){
+	for ($i=0;$i!==false&&($c=subrpos('|','》',substr($r,$i)))!=='';$i=strpos($r,'|',$i)){
 		if (count($l=explode('《',$c)) === 2){
-			$r = str_replace('|'.$c.'》', '<ruby><rb>'.$l[0].'</rb><rt>'.$l[1].'</rt></ruby>', $r);
+			$t = '<ruby><rb>'.$l[0].'</rb><rt>'.$l[1].'</rt></ruby>';
+			$r = str_replace('|'.$c.'》', $t, $r);
+			$i += strlen($t);
+		} else {
+			$i += strlen($c)+strlen('》');
 		}
 	}
-	for ($j=5;$j--;){
-		$k = $j?$j:'';
-		for ($i=0;$i!==false&&($c=subrpos('<over'.$k.'>','</over'.$k.'>',substr($r,$i)))!=='';$i=strpos($r,'<over'.$k.'>',$i+6)){
-			if (count($l=explode('<>',$c)) === 2){
-				$r = str_replace('<over'.$k.'>'.$c.'</over'.$k.'>', '<span style="display:inline-flex;flex-direction:column;vertical-align:middle;text-align:center;"><span style="padding:0 .5em;">'.$l[0].'</span><span style="padding:0 .5em;border-top:solid 1px #111;" class="over">'.$l[1].'</span></span>', $r);
-			}
+	while (($p=subrpos('<over>','</over>',$r)) !== ''){
+		if (($i=strrpos($p,'<over>')) !== false){
+			$p = substr($p, $i+6);
 		}
+		$d = explode('<>', $p, 2);
+		$r = str_replace('<over>'.$p.'</over>', '<span style="display:inline-flex;flex-direction:column;vertical-align:middle;text-align:center;"><span style="padding:0 .5em;">'.$d[0].'</span><span style="padding:1px .5em;border-top:solid 1px #111;" class="over">'.$d[1].'</span></span>', $r);
 	}
-	while (($p=subrpos('<math>','</math>',$r))!==''){
-		$q = '';
-		foreach (preg_split('/\b/',$p) as $i){
-			$o = explode('_', $i);
-			if(count($o)===2&&$o[0]!==''&&$o[1]!=='') $i=$o[0].'<sub>'.$o[1].'</sub>';
-			$q .= $i;
-		}
-		$r=str_replace('<math>'.$p.'</math>','<span style="display:inline-block;" class="math">'.$q.'</span>',$r);
+	while (($p=subrpos('<math>','</math>',$r)) !== ''){
+		$q = $p;
+		$q = preg_replace('/(_)(\w+)/', '<sub>$2</sub>', $q);
+		$q = preg_replace('/(_)(\()([^)]+)(\))/', '<sub>$3</sub>', $q);
+		$q = preg_replace('/(\^)(\w+)/', '<sup>$2</sup>', $q);
+		$q = preg_replace('/(\^)(\()([^)]+)(\))/', '<sup>$3</sup>', $q);
+		$r = str_replace('<math>'.$p.'</math>', $q, $r);
 	}
 	return $r;
 }
@@ -343,6 +502,11 @@ function get_ip():string{
 	}
 	foreach(['HTTP_CLIENT_IP','HTTP_X_REAL_IP']as$k) if(isset($_SERVER[$k]))return $_SERVER[$k];
 	return $_SERVER['REMOTE_ADDR'];
+}
+#転送
+function exit_mv(string $to):int{
+	header('Location:'.$to);
+	return quit();
 }
 class GakuUra{
 	public string $d_root;
@@ -360,12 +524,13 @@ class GakuUra{
 	public array $ld_json;#構造化データ辞書
 	private string $system_dir;
 	function __construct(?bool $third=null){
+		header('Referrer-Policy:same-origin');
 		if (!isset($_SESSION)){
 			session_set_cookie_params(['lifetime'=>2400*3600,'secure'=>!empty($_SERVER['HTTPS']),'httponly'=>true,'samesite'=>'Strict']);
 			session_start();
 		}
 		$this->d_root = realpath(__DIR__ .'/../..');
-		$this->system_dir = realpath(__DIR__ .'/..');
+		$this->system_dir = $this->d_root.'/gaku-ura';
 		$this->data_dir = $this->system_dir.'/data';
 		$this->config_file = __DIR__ .'/gaku-ura.conf';
 		$this->config = read_conf($this->config_file);
@@ -373,6 +538,7 @@ class GakuUra{
 		$this->here = $this->domain;
 		$this->domain .= '/';
 		$this->url_param = urldecode($_SERVER['QUERY_STRING']??'');
+		if(($this->config['localhost']??0)&&!str_starts_with($this->domain,'http://localhost')) return quit((int)http_response_code(403));
 		$c = $this->here;
 		$n = ini_get('session.name');
 		if (isset($_GET[$n])){
@@ -392,10 +558,15 @@ class GakuUra{
 			$this->ld_json['author']['name'] = trim($d[1]);
 		}
 		if($this->here===$this->domain||$this->here.'/'===$this->domain) $this->ld_json['@type']='WebSite';
+		if(!empty($_SERVER['HTTPS'])) header('Strict-Transport-Security:max-age=63072000;includeSubDomains;preload');
+		if ((int)($this->config['header_scrict']??0)===1){
+			header('X-Frame-Options:SAMEORIGIN');
+		}
 		$third = $third??((int)($this->config['use_nonce']??1)===0);
 		$this->nonce = '';
 		if (!$third){
 			$this->nonce = one_time_pass(20, 30);
+			header("Content-Security-Policy:connect-src 'self';object-src 'none';base-uri 'self';script-src 'nonce-{$this->nonce}' 'strict-dynamic' https:;");
 		}
 		if(isset($_POST))foreach($_POST as $k=>$v) $_POST[$k]=u8lf($v);
 	}
@@ -452,6 +623,7 @@ class GakuUra{
 			}
 			$code = str_replace($b.$p.$e, $r, $code);
 		}
+		foreach(['GAKU_URA_VERSION','EXTRACT_TYPE']as$k) $code=str_replace('{'.$k.'}',constant($k),$code);
 		if($mode!=='css') return $code;
 		$b = '@import';
 		$l = '';
@@ -472,15 +644,15 @@ class GakuUra{
 		remove_comment_rows($summary, '<','>');
 		if(!$js) remove_comment_rows($h, '<script ','</script>');
 		$r = [
-		'NONCE'=>$this->nonce,'DESCRIPTION'=>self::h(($robots&&not_empty($summary))?$summary:'なし'),'TITLE'=>self::h($title),
-		'CONTENT'=>self::h($content),'SITE_TITLE'=>self::h($this->config['title']??'無題')];
+		'NONCE'=>$this->nonce,'DESCRIPTION'=>self::h(($robots&&not_empty($summary))?$summary:'?'),'TITLE'=>self::h($title),
+		'CONTENT'=>self::h($content),'SITE_TITLE'=>self::h($this->config['title']??'?'),'GAKU_URA_VERSION'=>GAKU_URA_VERSION];
 		if ($this->here !== $this->canonical){
 			$h = nreplace($h, '</head>', '<link rel="canonical" href="'.$this->canonical.'"></head>', 1);
 			$robots = false;
 		}
 		if(!$robots) $h=str_replace('<ti','<meta name="robots" content="noindex"><ti',$h);
-		$r['CSS']=$this->include_lib(($css_default?css_out($this->data_dir.'/default/default.css'):'').css_out($css),'css');
-		$r['JS']=$this->include_lib(js_out($js,$minify),'js');
+		$r['CSS'] = $this->include_lib(($css_default?css_out($this->data_dir.'/default/default.css'):'').css_out($css),'css');
+		$r['JS'] = $this->include_lib(js_out($js,$minify),'js');
 		foreach($r as $k=>$v) $h=str_replace('{'.$k.'}',$v,$h);
 		if ($robots && (int)($this->config['seo.enable_ld_json']??0)===1){
 			if ($this->ld_json['@type'] !== 'Person'){
