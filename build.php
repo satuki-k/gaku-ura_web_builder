@@ -85,7 +85,9 @@ function main(int $argc, array $argv):int{
 	foreach($conf->config as $k=>$v) $replace[strtoupper($k)]=$v;
 	#htmlページ
 	build_home($conf, $replace, $dist);
-	#エラーページ
+	#エラーページ(エラーページだけはパスが変化するので絶対パスでURL指定する)
+	$replace['U_ROOT'] = $u_root.'/';
+	if($replace['U_ROOT']==='//') $replace['U_ROOT']='/';
 	foreach(['HERE'=>'','GAKU_URA_VERSION'=>GAKU_URA_VERSION,'PERHAPS'=>'/','REASON'=>'アクセス拒否または無効なURLです。']as$k=>$v)$replace[$k]=$v;
 	if (build_page($conf, '404', null, $replace, $dist, $dist.'/404.html')){
 		copy($dist.'/404.html', $dist.'/403.html');
