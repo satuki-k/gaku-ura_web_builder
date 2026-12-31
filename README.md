@@ -61,8 +61,6 @@ Git連携モードではなく、**外部（GitHub Actions）からのアップ�
 ---
 
 ### 3. Cloudflare のアカウントID・APIトークンの取得
-21429fcb81a8c1e5939da23e36b1dda4
-cfut_dEx3I0luFzJq8P52rj7jV6W6iNdnA0oYWA4j2TA1e7b3a469
 
 #### アカウントIDの確認
 1. Cloudflare ダッシュボードの **「アカウント ホーム (Account Home)」** を開きます。
