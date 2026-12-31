@@ -1,6 +1,12 @@
 <?php
+# static build用に書き換える箇所
+# GakuUra::html, GakuUra::htmlfの返り値をintからarrayに変更
+# htmlを標準出力するのではなく、['html'=>,'css'=>, 'js'=>]の連想配列を返す
+# html中に{CSS}や{JS}が含まれなくても問答無用でcssとjsをレンダリングする。
+# {CSS_URL}と{JS_URL}の生成は行わない。build.phpに委ねる。
+
 #gaku-ura標準lib
-const GAKU_URA_VERSION = '9.9.3_php';
+const GAKU_URA_VERSION = '9.9.11_php_static';
 const WEEK_LIST = [
 	'ja'=>['日','月','火','水','木','金','土'],
 	'en'=>['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
@@ -131,16 +137,15 @@ function unlink_by_date(string $dir, int $ds):void{
 	}
 }
 #パス一覧再帰取得
-function path_list(string $dir):array{
+function path_list(string $dir, array $skip=[]):array{
 	$dir = rreplace($dir,'/');
-	if(!is_dir($dir)) return [$dir];
+	if(!is_dir($dir)) return [];
 	$l = [];
 	foreach (scandir($dir) as $d){
-		if ($d!=='.' && $d!=='..'){
-			$f = $dir.'/'.$d;
-			$l[] = $f;
-			if(is_dir($f)) $l=array_merge($l,path_list($f));
-		}
+		$f = $dir.'/'.$d;
+		if($d==='.'||$d==='..'||in_array($f,$skip,true)) continue;
+		$l[] = $f;
+		if(is_dir($f)) $l=array_merge($l,path_list($f,$skip));
 	}
 	return $l;
 }
@@ -211,58 +216,57 @@ function file_extract(string $file, string $to):bool{
 	return false;
 }
 #ファイル圧縮
-function file_compress(string $file, string $type, ?string $to):bool{
+function file_compress(string $file, string $type, ?string $to=null, array $skip=[]):bool{
 	$file = rreplace($file, '/');
 	$tp = lreplace($type, '.');
-	$t = '';
-	if ($to === null){
+	$t = ($to??'').'/'.basename($file);
+	if (!$to){
 		$t = tempnam(sys_get_temp_dir(),'_');
-		if(!$t) return false;
-	} else {
-		$t = $to.'/'.basename($file);
-		if (str_ends_with(strtolower($to), strtolower($tp))){
-			$d = dirname($to);
-			if(!file_exists($to)&&!file_exists($d)) mkdir($d,0777,true);
-			$t = rreplace($to, '.'.$tp);
-		} elseif (!file_exists($to)){
-			mkdir($to, 0777, true);
-		}
+		if(!$t||!unlink($t)) return false;
+		$t .= '.'.$tp;
+	} elseif (str_ends_with(strtolower($to), strtolower($tp))){
+		$d = dirname($to);
+		if(!file_exists($to)&&!file_exists($d)) mkdir($d,0777,true);
+	} elseif (!file_exists($to)){
+		mkdir($to, 0777, true);
+		$t .= '.'.$tp;
 	}
 	try{
 		if ($tp === 'tar.gz'){
-			$t .= '.tar';
-			$p = new PharData($t);
-			$p->buildFromDirectory($file);
-			$p->compress(Phar::GZ);
-			$t .= '.gz';
-		} elseif ($tp === 'zip'){
-			$t .= '.zip';
-			$z = new ZipArchive;
-			$r = $z->open($t, ZipArchive::CREATE|ZipArchive::OVERWRITE);
-			if (is_file($file)){
-				$z->addFile($file, basename($file));
-			} else {
-				foreach (path_list($file) as $p){
-					$d = lreplace(substr($p,strlen($file)),'/');
-					is_dir($p)?$z->addEmptyDir($d):$z->addFile($p, $d);
+			$p = new PharData(rreplace($t,'.gz'));
+			if (is_dir($file)){
+				foreach (path_list($file,$skip) as $i){
+					$d = lreplace(substr($i,strlen($file)),'/');
+					is_dir($i)?$p->addEmptyDir($d):$p->addFile($i,$d);
 				}
+			} else {
+				$p->addFile($file,basename($file));
+			}
+			$p->compress(Phar::GZ);
+		} elseif ($tp === 'zip' && class_exists('ZipArchive')){
+			$z = new ZipArchive;
+			$z->open($t, ZipArchive::CREATE|ZipArchive::OVERWRITE);
+			if (is_dir($file)){
+				foreach (path_list($file,$skip) as $i){
+					$d = lreplace(substr($i,strlen($file)),'/');
+					is_dir($i)?$z->addEmptyDir($d):$z->addFile($i,$d);
+				}
+			} else {
+				$z->addFile($file,basename($file));
 			}
 			if(!$z->close()) return false;
 		} else {
 			return false;
 		}
-		if ($to === null){
-			header('content-type:'.mime_content_type($t));
-			header('Content-Disposition:attachment;filename="'.basename($file).'.'.$tp.'"');
-			header('Content-Length:'.filesize($t));
-			$f = fopen($t, 'rb');
-			fpassthru($f);
-			fclose($f);
-			unlink($t);
-		}
-		return true;
-	}catch(Exception $e){}
-	return false;
+	}catch(Exception$e){return false;}
+	if (!$to){
+		header('content-type:'.mime_content_type($t));
+		header('Content-Disposition:attachment;filename="'.basename($file).'.'.$tp.'"');
+		header('Content-Length:'.filesize($t));
+		readfile($t);
+		unlink($t);
+	}
+	return true;
 }
 #ディレクトリ再帰削除
 function rmdir_all(string $dir):void{
@@ -297,6 +301,46 @@ function read_conf(string $file):array{
 	fclose($fp);
 	return $c;
 }
+function write_conf(string $file, string $key, string|int $v, string $sect=''):bool{
+	$d = 0;
+	$l = 0;
+	$s = 0;
+	if($sect) $sect='['.$sect.']'."\n";
+	$t = [];
+	if(is_string($v)) $v='"'.lreplace(lreplace(rreplace(rreplace($v,'"'),"'"),'"'),"'").'"';
+	$v = $key.' = '.$v."\n";
+	if (!file_exists($file)){
+		file_put_contents($file, $sect.$v."\n", LOCK_EX);
+		return true;
+	}
+	if(!is_file($file)) return false;
+	$fp = fopen($file, 'r');
+	while (($i=fgets($fp)) !== false){
+		++$l;
+		$e = strpos($i, '=');
+		if (!$e||in_array(trim($i)[0],[';','#','['],true)){
+			$t[] = $i;
+			if($sect&&$i===$sect) $s=$l;
+			continue;
+		}
+		if (trim(substr($i,0,$e)) === $key){
+			$t[] = $v;
+			++$d;
+		} else {
+			$t[] = $i;
+		}
+	}
+	fclose($fp);
+	if (!$d){
+		if ($sect && $s){
+			$t[$s-1] .= $v;
+		} else {
+			$t[] = $sect."\n".$v;
+		}
+	}
+	file_put_contents($file, implode('',$t), LOCK_EX);
+	return true;
+}
 #ハッシュ化
 function pass(string $pw):string{return $pw===''?'':hash('sha256',$pw);}
 #複数行コメントアウト除去
@@ -327,11 +371,14 @@ function js_out(string $file, bool $minify=true):string{
 	} elseif (is_file($file)){
 		$l = [$file];
 	}
+	$ls = '';
 	foreach ($l as $f){
 		$j = file_get_contents($f);
 		if(subrpos($o,';',$j)==='notminify') $minify=false;
 		remove_comment_rows($j, $o, ';');
 		if ($minify){
+			$p = subrpos('/*!','*/',$j);
+			if($p!=='') $ls.="/*!\n(This comment was moved to file header)".$p."*/\n";
 			remove_comment_rows($j);
 			$t = '';
 			foreach (explode("\n",$j) as $i){
@@ -352,7 +399,7 @@ function js_out(string $file, bool $minify=true):string{
 			$r .= $j;
 		}
 	}
-	return $r;
+	return $ls.$r;
 }
 #全ての不可視文字はfalse
 function not_empty(string $s):bool{return str_replace(["\t","\v",' ','　'],'',row($s))!=='';}
@@ -366,16 +413,23 @@ function to_html(string $text):string{
 	if($text==='') return '';
 	remove_comment_rows($text,'<!--','-->');
 	foreach(['|'=>124,'《'=>12298,'》'=>12299,'*'=>42,'#'=>35,'"'=>34,"'"=>39,'`'=>96,'~'=>126,'\\'=>92]as$k=>$v) $text=str_replace("\\$k","&#$v;",$text);
+	while (($p=subrpos('```','```',$text)) !== ''){
+		$text = str_replace('```'.$p.'```','<pre><code>'.str_replace("\t",'&#9;',$p).'</code></pre>',$text);
+	}
 	$rows = explode("\n", str_replace("\\\n",'',lf($text)));
 	if($rows[count($rows)-1]) $rows[]='';
 	$r = '';
-	for ($ol=0,$ul=0,$tbl=0,$col=0,$len=count($rows),$j=0;$j < $len;++$j){
+	for ($ol=0,$ul=0,$tbl=0,$col=0,$tba=[],$len=count($rows),$j=0;$j < $len;++$j){
 		$chk = 0;
 		$pr = '';
 		$l = trim($rows[$j]);
 		if (str_starts_with($l,'|') && str_ends_with($l,'|')){
 			$l = substr($l,1,-1);
-			if(str_replace(['|',':','-'],'',$l)==='') continue;
+			if (str_replace(['|',':','-',' ',"\t"],'',$l)===''){
+				$tba = [];
+				foreach(explode('|',$l)as$i) $tba[]=str_ends_with(trim($i),':')?str_starts_with(trim($i),':')?'center':'right':'left';
+				continue;
+			}
 			if (!$tbl){
 				$col = 0;
 				$th = explode('|', $l);
@@ -391,8 +445,9 @@ function to_html(string $text):string{
 				$td = explode('|', $l);
 				$cs = $col-count($td);
 				if($cs) $ls=array_pop($td);
-				foreach ($td as $i){
-					$pr .= '<td>'.trim($i).'</td>';
+				for ($i = 0;$i < count($td);++$i){
+					$a = $tba[$i]??'left';
+					$pr .= '<td align="'.$a.'" style="text-align:'.$a.';">'.trim($td[$i]).'</td>';
 				}
 				if($cs++) $pr.='<td colspan="'.$cs.'">'.trim($ls).'</td>';
 				$pr .= '</tr>';
@@ -438,7 +493,7 @@ function to_html(string $text):string{
 			$h = trim(substr($l,$i));
 			$d = subrpos('<!id ','>', $h);
 			if($d!=='') $d=' id="'.$d.'"';
-			$r .= '<h'.$i.$d.'>'.$h.'</h'.$i.'>';
+			$r .= '<h'.$i.$d.'>'.remove_comment_rows($h,'<!','>').'</h'.$i.'>';
 			continue;
 		}
 		if (str_starts_with($l,'<')){
@@ -456,7 +511,7 @@ function to_html(string $text):string{
 			$r .= $l===''?'<p><br></p>':"<p>$l</p>";
 		}
 	}
-	foreach (['~~'=>'del','**'=>'b','```'=>'blockquote','`'=>'code','*'=>'i'] as $w=>$t){
+	foreach (['~~'=>'del','**'=>'b','`'=>'code','*'=>'i'] as $w=>$t){
 		$l = strlen($w);
 		$i = 0;
 		while (($b=strpos($r,$w,$i))!==false && ($a=strpos($r,$w,$b+$l))!==false){
@@ -523,12 +578,22 @@ class GakuUra{
 	public string $canonical;#正規URL
 	public array $ld_json;#構造化データ辞書
 	private string $system_dir;
+	public const GAKU_URA_FILES = [
+		'index.php','404.php','css','js','users','gaku-ura/conf','gaku-ura/main',
+		'gaku-ura/.htaccess','gaku-ura/data/404','gaku-ura/data/default',
+		'gaku-ura/data/users','gaku-ura/data/home/html/GakuUraEX',
+		'gaku-ura/data/home/css/GakuUraEX','gaku-ura/data/home/js/GakuUraEX.js',
+		'gaku-ura/data/home/html/GakuUraEX.html'];
+	public const UPGRADE_IGNORE = [
+		'gaku-ura/conf/gaku-ura.conf','gaku-ura/data/default/default.html',
+		'gaku-ura/data/default/default.css','gaku-ura/data/users/html/custom',
+		'gaku-ura/data/users/message','gaku-ura/data/users/user_list.tsv'];
 	function __construct(?bool $third=null){
-		header('Referrer-Policy:same-origin');
-		if (!isset($_SESSION)){
-			session_set_cookie_params(['lifetime'=>2400*3600,'secure'=>!empty($_SERVER['HTTPS']),'httponly'=>true,'samesite'=>'Strict']);
-			session_start();
-		}
+		#header('Referrer-Policy:same-origin');
+		#if (!isset($_SESSION)){
+		#	session_set_cookie_params(['lifetime'=>2400*3600,'secure'=>!empty($_SERVER['HTTPS']),'httponly'=>true,'samesite'=>'Strict']);
+		#	session_start();
+		#}
 		$this->d_root = realpath(__DIR__ .'/../..');
 		$this->system_dir = $this->d_root.'/gaku-ura';
 		$this->data_dir = $this->system_dir.'/data';
@@ -559,16 +624,21 @@ class GakuUra{
 		}
 		if($this->here===$this->domain||$this->here.'/'===$this->domain) $this->ld_json['@type']='WebSite';
 		if(!empty($_SERVER['HTTPS'])) header('Strict-Transport-Security:max-age=63072000;includeSubDomains;preload');
-		if ((int)($this->config['header_scrict']??0)===1){
-			header('X-Frame-Options:SAMEORIGIN');
-		}
+		#if ((int)($this->config['header_scrict']??0)===1){
+		#	header('X-Frame-Options:SAMEORIGIN');
+		#}
 		$third = $third??((int)($this->config['use_nonce']??1)===0);
 		$this->nonce = '';
-		if (!$third){
-			$this->nonce = one_time_pass(20, 30);
-			header("Content-Security-Policy:connect-src 'self';object-src 'none';base-uri 'self';script-src 'nonce-{$this->nonce}' 'strict-dynamic' https:;");
-		}
-		if(isset($_POST))foreach($_POST as $k=>$v) $_POST[$k]=u8lf($v);
+		#if (!$third){
+		#	$this->nonce = one_time_pass(20, 30);
+		#	header("Content-Security-Policy:connect-src 'self';object-src 'none';base-uri 'self';script-src 'nonce-{$this->nonce}' 'strict-dynamic' https:;");
+		#}
+		#if(isset($_POST))foreach($_POST as $k=>$v) $_POST[$k]=u8lf($v);
+	}
+	#ヘッダー content-type
+	public function content_type(string $type, string $c='UTF-8'):void{
+		$a = strpos($type,'text/')===0?'charset='.$c:'';
+		header('Content-Type:'.$type.';'.$a);
 	}
 	#htmlやmdの変数展開をエスケープする用 通常のhtmlエスケープはこれではなくh関数を使用
 	public static function h(string $s):string{
@@ -578,7 +648,7 @@ class GakuUra{
 	public function file_lock(string $label):void{
 		$s = $this->system_dir.'/flock';
 		if(!is_dir($s)) mkdir($s);
-		for($f=$s.'/.'.$label;is_file($f);unlink_by_date($s,60)) usleep(100);
+		for($f=$s.'/.'.$label;is_file($f);unlink_by_date($s,60)) sleep(1);
 		touch($f);
 	}
 	public function file_unlock(string $label):void{
@@ -587,12 +657,11 @@ class GakuUra{
 	}
 	#ライブラリのinclude
 	public function include_lib(string $code, string $mode):string{
-		remove_comment_rows($code);
 		$b = '#!include ';
 		$e = ';';
 		$a = [];
 		while (($p=subrpos($b,$e,$code)) !== ''){
-			$i = lreplace(trim($p),'\/','/');
+			$i = lreplace(trim($p),'\\');
 			$m = '';
 			$f = $this->data_dir.'/'.$i;
 			foreach (['js','css'] as $j){
@@ -635,24 +704,37 @@ class GakuUra{
 	}
 	#タイトル,説明,bodyタグの中身,[cssファイル,jsファイル,クロール可否,共通css使うか,jsの軽量化,雛形のhtml]
 	public function html(string $title,string $summary,string $content,string $css='',string $js='',bool $robots=false,bool $css_default=true,bool $minify=true,?string $htm=null):array{
-		$htm = $htm??'default/default.html';
-		$f = $this->data_dir.'/'.$htm;
-		if(!is_file($f)) return [];
-		$h = row(file_get_contents($f))."\n";
+		$h = '';
+		if (str_starts_with($content,'<!DOCTYPE html')){
+			$h = str_replace('{CONTENT}', '', $content);
+		} else {
+			$f = $this->data_dir.'/'.($htm??'default/default.html');
+			if(!is_file($f)) return [];
+			$h = file_get_contents($f);
+		}
 		remove_comment_rows($h, '<!--','-->');
 		remove_comment_rows($title, '<','>');
 		remove_comment_rows($summary, '<','>');
 		if(!$js) remove_comment_rows($h, '<script ','</script>');
 		$r = [
+		#'CSS_URL'=>$this->u_root.'css/?','JS_URL'=>$this->u_root.'js/?',
 		'NONCE'=>$this->nonce,'DESCRIPTION'=>self::h(($robots&&not_empty($summary))?$summary:'?'),'TITLE'=>self::h($title),
-		'CONTENT'=>self::h($content),'SITE_TITLE'=>self::h($this->config['title']??'?'),'GAKU_URA_VERSION'=>GAKU_URA_VERSION];
+		'CONTENT'=>self::h($content),'SITE_TITLE'=>self::h($this->config['title']??'?'),'U_ROOT'=>$this->u_root,'GAKU_URA_VERSION'=>GAKU_URA_VERSION];
 		if ($this->here !== $this->canonical){
 			$h = nreplace($h, '</head>', '<link rel="canonical" href="'.$this->canonical.'"></head>', 1);
 			$robots = false;
 		}
 		if(!$robots) $h=str_replace('<ti','<meta name="robots" content="noindex"><ti',$h);
-		$r['CSS'] = $this->include_lib(($css_default?css_out($this->data_dir.'/default/default.css'):'').css_out($css),'css');
-		$r['JS'] = $this->include_lib(js_out($js,$minify),'js');
+		#if (strpos($h,'{CSS}') !== false){
+			$r['CSS'] = $this->include_lib(($css_default?css_out($this->data_dir.'/default/default.css'):'').css_out($css),'css');
+		#} elseif (file_exists($css)){
+		#	$r['CSS_URL'] .= lreplace(realpath($css),$this->data_dir).($css_default?'':'&STANDALONE');
+		#}
+		#if (strpos($h,'{JS}') !== false){
+			$r['JS'] = $this->include_lib(js_out($js,$minify),'js');
+		#} elseif (file_exists($js)){
+		#	$r['JS_URL'] .= lreplace(realpath($js),$this->data_dir).($minify?'':'&NOTMINIFY');
+		#}
 		foreach($r as $k=>$v) $h=str_replace('{'.$k.'}',$v,$h);
 		if ($robots && (int)($this->config['seo.enable_ld_json']??0)===1){
 			if ($this->ld_json['@type'] !== 'Person'){
@@ -663,13 +745,14 @@ class GakuUra{
 			$j = json_encode($this->ld_json, JSON_UNESCAPED_UNICODE);
 			$h = nreplace($h, '</body>', '<script type="application/ld+json">'.$j.'</script></body>', 1);
 		}
-		return ['html'=>$h, 'css'=>$r['CSS'], 'js'=>$r['JS']];
+		return ['html'=>row(str_replace("\t",'',$h))."\n", 'css'=>$r['CSS'], 'js'=>$r['JS']];
 	}
 	#data_dir以下フォルダ名,html・mdファイル名,ファイル中の「{変数}」対応表,クロール可否
 	public function htmlf(string $project_name,?string $file_name,array $replace,bool $robots=false):array{
 		$pr = $this->data_dir.'/'.$project_name;
 		$fn = basename($file_name??'index');
-		$h = $pr.'/html/'.$fn;
+		if(strpos($fn,'::')!==false&&strpos($fn,'.')!==false) return [];
+		$h = $pr.'/html/'.(str_replace([':','//'],'',str_replace('::','/',$fn)));
 		if(strpos($fn,'.')===false) $h.=is_file($h.'.md')?'.md':'.html';
 		if(!is_file($h)) return [];
 		$c = file_get_contents($h);
@@ -677,14 +760,26 @@ class GakuUra{
 		remove_comment_rows($c, '<!--','-->');
 		$b = '<!include ';
 		$e = '>';
-		$js = '';
-		$css = $pr.'/css/index.css';
+		$src = ['js'=>'', 'css'=>$pr.'/css/index.css'];
 		while (($p=subrpos($b,$e,$c)) !== ''){
 			$t = $b.$p.$e;
-			if (str_ends_with($p, '.js')){
-				if(file_exists($pr.'/js/'.$p)) $js=$pr.'/js/'.$p;
-			} elseif (str_ends_with($p, '.css')){
-				if(file_exists($pr.'/css/'.$p)) $css=$pr.'/css/'.$p;
+			$p = trim($p);
+			foreach (['js','css'] as $i){
+				if (str_ends_with($p, '.'.$i)){
+					if (str_starts_with($p,'/')){
+						$src[$i] = $d_root.$p;
+					} elseif (is_dir($pr.'/'.$i)){
+						$src[$i] = $pr.'/'.$i.'/'.$p;
+					} elseif (file_exists($pr.'/'.lreplace($p,'../'))){
+						$src[$i] = $pr.'/'.lreplace($p,'../');
+					}
+					$c = str_replace($t, '', $c);
+					continue 2;
+				}
+			}
+			if (str_starts_with($p,'/')){
+				$c = file_get_contents($d_root.$p);
+				if(str_ends_with($p,'.md')) $c=to_html($c);
 			} elseif (str_ends_with($p,'.html')){
 				if(is_file($pr.'/html/'.$p)) $c=str_replace($t,file_get_contents($pr.'/html/'.$p),$c);
 			} elseif (str_ends_with($p,'.md')){
@@ -703,11 +798,109 @@ class GakuUra{
 			$s[$r[0]] = $v;
 			$c = str_replace($b.$p.$e, '', $c);
 		}
-		remove_comment_rows($c, '<!','>');
 		$s['title'] .= '-';
-		if($s['css_default_only']) $css='';
+		if($s['css_default_only']) $src['css']='';
 		if($s['top_page']) $s['title']='';
-		return $this->html($s['title'],$s['description'],str_replace("\t",'',row($c)),$css,$js, $s['robots'],!$s['css_standalone'],$s['js_minify'],$s['template']);
+		return $this->html($s['title'],$s['description'],$c,$src['css'],$src['js'], $s['robots'],!$s['css_standalone'],$s['js_minify'],$s['template']);
+	}
+	#エラーページ
+	public function not_found(bool $is404=false, string $reason=''):int{
+		if($reason==='') $reason='アクセス拒否または無効なURLです。';
+		$h = $this->u_root;
+		$u = urldecode($_SERVER['REQUEST_URI']??'');
+		$f = $this->d_root.$u;
+		if($is404&&is_file($f)&&str_starts_with(get($f,1),'#!')) chmod($f,0745);
+		if($is404) http_response_code(404);
+		foreach (explode(' ',$this->config['error.moved_list']??'') as $m){
+			if (($e=strpos($m,'=>')) && ($k=trim(substr($m,0,$e))) && $u===$k){
+				$h = trim(substr($m, $e +2));
+				break;
+			}
+		}
+		return quit($this->htmlf('404',null,['HERE'=>$this->here,'GAKU_URA_VERSION'=>GAKU_URA_VERSION,'PERHAPS'=>$h,'REASON'=>$reason]));
+	}
+	#csrfトークン発行
+	public function set_csrf_token(string $name, int $l=32, int $r=64):string{
+		$t = one_time_pass($l, $r);
+		$_SESSION['csrf_token__'.$name] = implode("'",[$t,$this->here]);
+		return $t;
+	}
+	#nameはsetとcheckで同じ文字列にする
+	public function check_csrf_token(string $name, string $t, bool $ref):bool{
+		$d = explode("'", $_SESSION['csrf_token__'.$name]??'');
+		$a = strpos($d[1]??'', '://');
+		$b = strpos($this->referer, '://');
+		if($_SESSION['csrf_token__'.$name]??'') $_SESSION['csrf_token__'.$name]='';
+		return $t&&$d[0]===$t&&(!$ref||($a&&$b&&substr($d[1],$a+3)===substr($this->referer,$b+3)));
+	}
+	public function form_die():int{return quit($this->htmlf('404','form_die',[]));}
+	public function html_mail(string $to, string $title, string $msg, array $headers=[]):bool{
+		$f = $this->data_dir.'/default/mail.html';
+		if(!is_file($f)) return false;
+		$h = file_get_contents($f);
+		$from = ini_get('sendmail_from');
+		if(!$from) $from=$this->config['mail.addr']??(gethostname().'@'.get_current_user());
+		$head[] = 'Content-Type: text/html; charset=UTF-8';
+		$head[] = 'Content-Transfer-Encoding: 8bit';
+		$head[] = 'From: '.$from;
+		$head[] = 'Reply-To: '.$from;
+		$head[] = 'MIME-Version: 1.0';
+		$head[] = 'Content-type: text/html; charset=utf-8';
+		$head[] = 'X-Mailer: gaku-ura'. GAKU_URA_VERSION;
+		foreach($headers as $i) $head[]=$i;
+		$sub = '=?UTF-8?B?'.base64_encode($title).'?=';
+		$r = ['TITLE'=>$title,'MESSAGE'=>$msg,'SITE_TITLE'=>$this->config['title']??'?','DOMAIN'=>$this->domain];
+		foreach($r as $k=>$v) $h=str_replace('{'.$k.'}', self::h($v), $h);
+		$h = str_replace("\n","\r\n",lf($h));
+		return mail($to, $sub, $h, implode("\r\n",$head));
+	}
+	#学裏ライブラリの上書き展開
+	public function upgrade(string $tar_gz, ?array &$reduced=null):int{
+		if(!is_file($tar_gz)) return 1;
+		$l = 'gaku-ura_upgrade';
+		$this->file_lock($l);
+		$m = $this->system_dir.'/tmp';
+		$t = $m.'/g/';
+		$b = $m.'/b/';
+		$u = [];
+		$ub = [];
+		foreach (array_merge(self::UPGRADE_IGNORE,explode(',',$this->config['upgrade.ignore']??'')) as $i){
+			$u[] = $this->d_root.'/'.$i;
+			$ub[] = $b.$i;
+		}
+		if(is_dir($m)) rmdir_all($m);
+		mkdir($b, 0777, true);
+		foreach (self::GAKU_URA_FILES as $f){
+			$i = $this->d_root.'/'.$f;
+			if(is_file($i)) $f=rreplace($f,basename($f));
+			copy_path($i, $b.$f, $ub);
+		}
+		$a = $m.'/upgrade.tar.gz';
+		copy($tar_gz, $a);
+		if (!file_extract($a,$t) || !is_dir($t.'gaku-ura')){
+			$this->file_unlock($l);
+			return 2;
+		}
+		$r = 0;
+		foreach (self::GAKU_URA_FILES as $f){
+			$s = $t.$f;
+			$o = $this->d_root.'/'.$f;
+			if (!file_exists($s)){
+				$r = 3;
+				if($reduced!==null) $reduced[]=$f;
+				continue;
+			}
+			if (!copy_path($s,$o,$u)){
+				copy_path($b, $this->d_root, $u);
+				$this->file_unlock($l);
+				return 4;
+			}
+		}
+		rmdir_all($m);
+		$this->file_unlock($l);
+		foreach (path_list($this->d_root) as $p){
+			if(!str_starts_with($p,$this->system_dir))foreach(['pl','py','cgi','fcgi']as$i)if(str_ends_with($p,'.'.$i)) chmod($p,0745);
+		}
+		return $r;
 	}
 }
-

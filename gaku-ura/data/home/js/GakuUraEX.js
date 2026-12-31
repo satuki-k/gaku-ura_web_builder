@@ -1,13 +1,15 @@
+/* 検索機能 */
 #!include element.js;
 #!include string.js;
+#!include keyboard.js;
 const lang = ($QS("h1")??$QS("title")).textContent.replace(/[^a-zA-Z0-9-\/_]+$/,"").toLowerCase();
 const qid = "__search_command";
 const rid = qid+"_result";
 function mkinput(){
-	const p = document.createElement("p");
-	const l = document.createElement("label");
-	const i = document.createElement("input");
-	const r = document.createElement("ol");
+	const p = $HTML("p");
+	const l = $HTML("label");
+	const i = $HTML("input");
+	const r = $HTML("ol");
 	p.style.textAlign = "right";
 	i.type = "search";
 	i.id = qid;
@@ -28,7 +30,7 @@ function search(e){
 	if(q==="") return search_error(true);
 	const hits = {};
 	const hits_keys = [];
-	$QSA('.pg_function,li b,.code p').forEach((i)=>{
+	$QSA('.pg_function,li b,code p').forEach((i)=>{
 		let c = i.textContent;
 		const d = c.indexOf(q);
 		if (c!=="" && ~d){
@@ -46,7 +48,7 @@ function search(e){
 	hits_keys.sort();
 	for (let i = 0;i < Math.min(10,hits_keys.length);++i){
 		const k = hits_keys[i];
-		const o = document.createElement("li");
+		const o = $HTML("li");
 		o.innerHTML = h(hits[k][0]).replace(q,'<b style="color:#ff0;background:#000;">'+q+'</b>');
 		o.onclick = ()=>{
 			hits[k][1].scrollIntoView();
@@ -62,7 +64,14 @@ function search_error(s=0){
 	if(!s) $ID(rid).innerHTML = "";
 	$ID(qid).style.background = s?"#fff":"#f50";
 }
+function focus_input(e){
+	if (isCtrlKey(e) && e.key == "f"){
+		e.preventDefault();
+		$ID(qid).focus();
+	}
+}
 if (lang){
 	mkinput();
+	window.addEventListener("keydown", focus_input);
 }
 

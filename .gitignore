@@ -1,1 +1,5 @@
 dist
+gaku-ura/data/default/file
+gaku-ura/data/default/mail.*
+gaku-ura/data/users
+gaku-ura/data/404/html/form*
