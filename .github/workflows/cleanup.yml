@@ -1,0 +1,26 @@
+name: 古いワークフロー履歴の自動削除
+
+on:
+  # 1. 定期実行（スケジュール）の設定
+  # 毎週日曜日（UTC 0:00 = 日本時間 9:00）に自動実行
+  schedule:
+    - cron: '0 0 * * 0'
+
+  # 手動でも実行できるようにするボタン
+  workflow_dispatch:
+
+permissions:
+  actions: write # ワークフローの履歴を削除するために必須の権限
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      # GitHub公式の履歴削除アクションを使用
+      - name: 30日以上前の古い実行履歴を削除
+        uses: Mattraks/delete-workflow-runs@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          retain_days: 30       # 過去何日分の履歴を残すか（30日分あればトラブル時の確認に十分です）
+          keep_minimum_runs: 5  # 最低でも直近の何回分を残すか（すべて消えるのを防ぐセーフティ）

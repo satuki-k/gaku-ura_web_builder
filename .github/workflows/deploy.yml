@@ -1,0 +1,32 @@
+name: GitHubでビルドしてCloudflareへデプロイ
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: リポジトリのチェックアウト
+        uses: actions/checkout@v4
+
+      - name: PHPのセットアップ
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+
+      - name: ビルドスクリプト (build.sh) の実行
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Cloudflare Pages へのデプロイ
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          packageManager: npm
+          command: pages deploy ./dist --project-name=gaku-ura-web-builder
